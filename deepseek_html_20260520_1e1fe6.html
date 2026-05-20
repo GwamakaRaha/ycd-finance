@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>YCD Finance ERP | With Supabase Storage</title>
+  <style>
+    /* ... (keep all existing styles from your file) ... */
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'DM Sans', system-ui; background: #f8f9f6; overflow: hidden; height: 100vh; }
+    /* ... paste ALL your existing CSS from the original file ... */
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.development.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.development.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/babel-standalone@6.26.0/babel.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+<script type="text/babel">
+  // ============================================================
+  // YCD FINANCE ERP WITH SUPABASE PERSISTENCE
+  // ============================================================
+
+  const { useState, useEffect, useCallback } = React;
+
+  // 🔑 REPLACE WITH YOUR SUPABASE CREDENTIALS
+  const SUPABASE_URL = "https://YOUR_PROJECT_ID.supabase.co";
+  const SUPABASE_ANON_KEY = "YOUR_ANON_KEY_HERE";
+
+  const supabase = supabaseJs.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+  // ── HELPERS (same as before) ──────────────────────────────
+  const fmt = (n) => "TZS " + Number(n || 0).toLocaleString("en-TZ");
+  const fmtDate = (d) => d ? new Date(d).toLocaleDateString("sw-TZ") : "—";
+  const today = () => new Date().toISOString().split("T")[0];
+  const uid = () => Math.random().toString(36).slice(2, 9).toUpperCase();
+  const loanNo = () => "LN-" + uid();
+  const custNo = () => "CU-" + uid();
+
+  // Loan calculation engine (keep your existing calcLoan function)
+  function calcLoan({ principal, ratePercent, months, method = "flat", processingFee = 0 }) {
+    // ... (paste your existing calcLoan function here)
+    const p = Number(principal);
+    const r = Number(ratePercent) / 100;
+    const m = Number(months);
+    let totalInterest, monthlyInstallment, schedule = [];
+    if (method === "flat") {
+      totalInterest = p * r * (m / 12);
+      monthlyInstallment = Math.ceil((p + totalInterest + Number(processingFee)) / m);
+      let balance = p;
+      const monthlyPrincipal = Math.ceil(p / m);
+      const monthlyInterest = Math.ceil(totalInterest / m);
+      for (let i = 1; i <= m; i++) {
+        const due = new Date();
+        due.setMonth(due.getMonth() + i);
+        schedule.push({
+          no: i,
+          due: due.toISOString().split("T")[0],
+          principal: i === m ? balance : monthlyPrincipal,
+          interest: monthlyInterest,
+          penalty: 0,
+          installment: i === m ? balance + monthlyInterest : monthlyInstallment,
+          balance: Math.max(0, balance - monthlyPrincipal),
+          paid: 0,
+          status: "Pending",
+        });
+        balance = Math.max(0, balance - monthlyPrincipal);
+      }
+    } else {
+      const monthlyRate = r / 12;
+      monthlyInstallment = Math.ceil(p * (monthlyRate * Math.pow(1 + monthlyRate, m)) / (Math.pow(1 + monthlyRate, m) - 1));
+      totalInterest = monthlyInstallment * m - p;
+      let balance = p;
+      for (let i = 1; i <= m; i++) {
+        const due = new Date();
+        due.setMonth(due.getMonth() + i);
+        const interest = Math.ceil(balance * monthlyRate);
+        const principal2 = monthlyInstallment - interest;
+        balance = Math.max(0, balance - principal2);
+        schedule.push({
+          no: i,
+          due: due.toISOString().split("T")[0],
+          principal: principal2,
+          interest,
+          penalty: 0,
+          installment: monthlyInstallment,
+          balance,
+          paid: 0,
+          status: "Pending",
+        });
+      }
+    }
+    return { totalInterest: Math.ceil(totalInterest), monthlyInstallment, schedule };
+  }
+
+  // ── SEED DATA (default data) ──────────────────────────────
+  const seedCustomers = [
+    { id: "c1", no: "CU-A1B2C3", name: "Hassan Mwita", phone: "0712345678", nida: "19850101-12345-00001-0", gender: "M", dob: "1985-01-01", region: "Dar es Salaam", occupation: "Mfanyabiashara", employer: "", salary: 0, biz_name: "Duka la Nguo", biz_income: 800000, kyc: 3, status: "Active", branch: "Dar es Salaam", created_at: "2024-01-15" },
+    { id: "c2", no: "CU-D4E5F6", name: "Amina Salehe", phone: "0756789012", nida: "19900315-54321-00002-1", gender: "F", dob: "1990-03-15", region: "Mwanza", occupation: "Mfanyakazi", employer: "Serikali", salary: 650000, biz_name: "", biz_income: 0, kyc: 2, status: "Active", branch: "Mwanza", created_at: "2024-02-20" },
+  ];
+
+  // ── STYLES (paste your existing S and C objects) ──────────
+  const C = {
+    forest: "#0d3d26", forestMid: "#1a5c3a", forestLight: "#2d8a59",
+    gold: "#c9920a", goldL: "#f0b429", cream: "#f8f9f6", white: "#ffffff",
+    ink: "#111a14", gray: "#6b7c72", mist: "#e8f0eb", border: "rgba(0,0,0,0.08)",
+    red: "#b91c1c", redL: "#fef2f2", amber: "#92400e", amberL: "#fffbeb", blue: "#1e40af", blueL: "#eff6ff",
+  };
+  const S = {
+    page: { display: "flex", height: "100vh", fontFamily: "'DM Sans', 'Segoe UI'", background: C.cream, color: C.ink, fontSize: 13 },
+    sidebar: { width: 220, background: C.forest, display: "flex", flexDirection: "column", flexShrink: 0 },
+    sideTop: { padding: "20px 16px 12px", borderBottom: "1px solid rgba(255,255,255,0.08)" },
+    sideTitle: { fontWeight: 700, fontSize: 15, color: C.white },
+    sideSubtitle: { fontSize: 10, color: "rgba(255,255,255,0.45)", marginTop: 2, textTransform: "uppercase" },
+    sideNav: { flex: 1, overflowY: "auto", padding: "8px 0" },
+    sideItem: (active) => ({ display: "flex", alignItems: "center", gap: 8, padding: "9px 16px", cursor: "pointer", color: active ? C.white : "rgba(255,255,255,0.6)", background: active ? "rgba(255,255,255,0.1)" : "transparent", borderLeft: active ? `3px solid ${C.goldL}` : "3px solid transparent", fontSize: 12.5 }),
+    sideSection: { fontSize: 9, color: "rgba(255,255,255,0.3)", textTransform: "uppercase", padding: "12px 16px 4px", fontWeight: 600 },
+    main: { flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" },
+    topbar: { height: 52, background: C.white, borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 24px" },
+    topTitle: { fontWeight: 700, fontSize: 15, color: C.ink },
+    content: { flex: 1, overflowY: "auto", padding: 24 },
+    card: { background: C.white, borderRadius: 12, border: `1px solid ${C.border}`, padding: 20, marginBottom: 16 },
+    cardTitle: { fontWeight: 700, fontSize: 14, color: C.ink, marginBottom: 14 },
+    kpiGrid: { display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14, marginBottom: 20 },
+    kpi: (color) => ({ background: C.white, border: `1px solid ${C.border}`, borderRadius: 12, padding: "16px 18px", borderTop: `3px solid ${color}` }),
+    kpiVal: { fontSize: 20, fontWeight: 800, color: C.ink, marginTop: 4 },
+    kpiLabel: { fontSize: 11, color: C.gray },
+    table: { width: "100%", borderCollapse: "collapse", fontSize: 12.5 },
+    th: { padding: "9px 12px", textAlign: "left", background: "#f5f5f3", color: C.gray, fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${C.border}` },
+    td: { padding: "10px 12px", borderBottom: `1px solid ${C.border}`, color: C.ink },
+    badge: (color, bg) => ({ display: "inline-block", padding: "2px 9px", borderRadius: 100, fontSize: 11, fontWeight: 600, color, background: bg }),
+    btn: (variant) => ({ padding: variant === "sm" ? "5px 12px" : "9px 18px", borderRadius: 7, border: "none", cursor: "pointer", fontWeight: 600, fontSize: variant === "sm" ? 11.5 : 13, background: variant === "ghost" ? "transparent" : variant === "danger" ? C.red : variant === "outline" ? C.white : C.forestMid, color: variant === "ghost" ? C.gray : variant === "outline" ? C.forestMid : C.white, border: variant === "outline" ? `1px solid ${C.forestMid}` : variant === "ghost" ? `1px solid ${C.border}` : "none" }),
+    input: { width: "100%", padding: "8px 11px", border: `1px solid ${C.border}`, borderRadius: 7, fontSize: 13, background: C.white, outline: "none" },
+    label: { display: "block", fontSize: 11.5, fontWeight: 600, color: C.gray, marginBottom: 5 },
+    formGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px 20px" },
+    modal: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 },
+    modalBox: { background: C.white, borderRadius: 14, padding: 28, width: "100%", maxWidth: 680, maxHeight: "90vh", overflowY: "auto" },
+    alert: (type) => ({ padding: "10px 14px", borderRadius: 8, fontSize: 12.5, marginBottom: 12, background: type === "success" ? "#f0fdf4" : type === "error" ? C.redL : C.amberL, color: type === "success" ? "#166534" : type === "error" ? C.red : C.amber }),
+  };
+
+  function Badge({ status }) {
+    const map = { Active: [C.forestMid, "#d1fae5"], Overdue: [C.red, C.redL], Paid: [C.forestMid, "#d1fae5"], Pending: [C.amber, C.amberL] };
+    const [color, bg] = map[status] || [C.gray, C.mist];
+    return <span style={S.badge(color, bg)}>{status}</span>;
+  }
+
+  // ----- MAIN APP WITH SUPABASE -----
+  function App() {
+    const [user, setUser] = useState(null);
+    const [page, setPage] = useState("dashboard");
+    const [customers, setCustomers] = useState([]);
+    const [loans, setLoans] = useState([]);
+    const [payments, setPayments] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [syncStatus, setSyncStatus] = useState("");
+
+    const users = [
+      { id: "u1", name: "Admin Mkuu", email: "admin@ycd.co.tz", password: "admin123", role: "super_admin", branch: "Dar es Salaam" },
+      { id: "u2", name: "Meneja Juma", email: "juma@ycd.co.tz", password: "pass123", role: "branch_manager", branch: "Dar es Salaam" },
+    ];
+
+    // Load data from Supabase
+    const loadData = async () => {
+      try {
+        setLoading(true);
+        const { data: customersData } = await supabase.from('customers').select('*');
+        const { data: loansData } = await supabase.from('loans').select('*');
+        const { data: paymentsData } = await supabase.from('payments').select('*');
+        
+        if (customersData && customersData.length > 0) setCustomers(customersData);
+        if (loansData) setLoans(loansData);
+        if (paymentsData) setPayments(paymentsData);
+        
+        setSyncStatus("✅ Data loaded from cloud");
+        setTimeout(() => setSyncStatus(""), 3000);
+      } catch (err) {
+        console.error("Error loading data:", err);
+        setSyncStatus("⚠️ Using local data only");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    // Save customer to Supabase
+    const saveCustomer = async (customer) => {
+      try {
+        const { error } = await supabase.from('customers').upsert([customer]);
+        if (error) throw error;
+        setCustomers(prev => [...prev, customer]);
+        setSyncStatus("✅ Customer saved to cloud");
+        return true;
+      } catch (err) {
+        console.error("Save error:", err);
+        setSyncStatus("❌ Save failed, check connection");
+        return false;
+      }
+    };
+
+    // Save loan to Supabase
+    const saveLoan = async (loan) => {
+      try {
+        const { error } = await supabase.from('loans').upsert([loan]);
+        if (error) throw error;
+        setLoans(prev => [...prev, loan]);
+        setSyncStatus("✅ Loan saved to cloud");
+        return true;
+      } catch (err) {
+        console.error("Save error:", err);
+        return false;
+      }
+    };
+
+    // Save payment to Supabase
+    const savePayment = async (payment) => {
+      try {
+        const { error } = await supabase.from('payments').upsert([payment]);
+        if (error) throw error;
+        setPayments(prev => [...prev, payment]);
+        setSyncStatus("✅ Payment recorded in cloud");
+        return true;
+      } catch (err) {
+        console.error("Save error:", err);
+        return false;
+      }
+    };
+
+    // Load data on app start
+    useEffect(() => {
+      loadData();
+    }, []);
+
+    // Seed initial data if empty
+    useEffect(() => {
+      if (!loading && customers.length === 0) {
+        seedCustomers.forEach(async (c) => {
+          await saveCustomer(c);
+        });
+      }
+    }, [loading]);
+
+    if (!user) {
+      const handleLogin = (u) => {
+        setUser(u);
+        loadData();
+      };
+      return (
+        <div style={{ minHeight: "100vh", background: C.forest, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div style={{ background: C.white, borderRadius: 16, padding: 40, maxWidth: 380 }}>
+            <div style={{ textAlign: "center", marginBottom: 28 }}>
+              <div style={{ fontSize: 28, fontWeight: 800, color: C.forest }}>YCD Finance</div>
+              <div style={{ fontSize: 12, color: C.gray }}>With Cloud Storage</div>
+            </div>
+            <div style={{ marginBottom: 14 }}>
+              <label style={S.label}>Barua Pepe</label>
+              <input style={S.input} id="email" type="email" defaultValue="admin@ycd.co.tz" />
+            </div>
+            <div style={{ marginBottom: 20 }}>
+              <label style={S.label}>Nywila</label>
+              <input style={S.input} id="password" type="password" defaultValue="admin123" />
+            </div>
+            <button onClick={() => {
+              const email = document.getElementById('email').value;
+              const pass = document.getElementById('password').value;
+              const u = users.find(u => u.email === email && u.password === pass);
+              if (u) handleLogin(u);
+              else alert("Invalid credentials");
+            }} style={{ ...S.btn(), width: "100%" }}>Ingia →</button>
+            {syncStatus && <div style={{ marginTop: 12, fontSize: 11, textAlign: "center", color: C.green }}>{syncStatus}</div>}
+          </div>
+        </div>
+      );
+    }
+
+    const Dashboard = () => {
+      const totalPortfolio = loans.reduce((a, l) => a + (l.principal || 0), 0);
+      const totalCollected = payments.reduce((a, p) => a + (p.amount || 0), 0);
+      return (
+        <div>
+          <div style={{ marginBottom: 18 }}>
+            <div style={{ fontSize: 18, fontWeight: 800 }}>Karibu, {user.name} 👋</div>
+            <div style={{ fontSize: 12, color: C.gray }}>Tawi: {user.branch} · {new Date().toLocaleDateString("sw-TZ")}</div>
+            {syncStatus && <div style={{ fontSize: 11, color: C.forestMid, marginTop: 8 }}>{syncStatus}</div>}
+          </div>
+          <div style={S.kpiGrid}>
+            <div style={S.kpi(C.forestMid)}><div style={S.kpiLabel}>PORTFOLIO YOTE</div><div style={S.kpiVal}>{fmt(totalPortfolio)}</div></div>
+            <div style={S.kpi(C.goldL)}><div style={S.kpiLabel}>JUMLA ILIYOLIPWA</div><div style={S.kpiVal}>{fmt(totalCollected)}</div></div>
+            <div style={S.kpi(C.red)}><div style={S.kpiLabel}>MIKOPO INAYOLIPWA</div><div style={S.kpiVal}>{loans.length}</div></div>
+            <div style={S.kpi(C.blue)}><div style={S.kpiLabel}>WATEJA</div><div style={S.kpiVal}>{customers.length}</div></div>
+          </div>
+          <div style={S.card}>
+            <div style={S.cardTitle}>📋 Wateja wa Hivi Karibuni</div>
+            <table style={S.table}>
+              <thead><tr><th style={S.th}>Jina</th><th style={S.th}>Simu</th><th style={S.th}>Tawi</th></tr></thead>
+              <tbody>{customers.slice(0, 5).map(c => <tr key={c.id}><td style={S.td}>{c.name}</td><td style={S.td}>{c.phone}</td><td style={S.td}>{c.branch}</td></tr>)}</tbody>
+            </table>
+          </div>
+        </div>
+      );
+    };
+
+    const NAV = [
+      { section: "MWANZO" }, { id: "dashboard", label: "Dashboard", icon: "📊" },
+      { section: "WATEJA" }, { id: "customers", label: "Wateja", icon: "👥" },
+      { section: "MIKOPO" }, { id: "loans", label: "Mikopo", icon: "💰" }, { id: "payments", label: "Malipo", icon: "💳" },
+    ];
+
+    let mainContent;
+    if (page === "dashboard") mainContent = <Dashboard />;
+    else if (page === "customers") mainContent = (
+      <div style={S.card}>
+        <div style={S.cardTitle}>Wateja Wote</div>
+        <table style={S.table}>
+          <thead><tr><th style={S.th}>Jina</th><th style={S.th}>Simu</th><th style={S.th}>NIDA</th><th style={S.th}>Tawi</th></tr></thead>
+          <tbody>{customers.map(c => <tr key={c.id}><td style={S.td}>{c.name}</td><td style={S.td}>{c.phone}</td><td style={S.td}>{c.nida}</td><td style={S.td}>{c.branch}</td></tr>)}</tbody>
+        </table>
+      </div>
+    );
+    else if (page === "loans") mainContent = (
+      <div style={S.card}>
+        <div style={S.cardTitle}>Mikopo Yote</div>
+        <table style={S.table}>
+          <thead><tr><th style={S.th}>Namba</th><th style={S.th}>Mteja</th><th style={S.th}>Kiasi</th><th style={S.th}>Hali</th></tr></thead>
+          <tbody>{loans.map(l => <tr key={l.id}><td style={S.td}>{l.no}</td><td style={S.td}>{l.customer_name}</td><td style={S.td}>{fmt(l.principal)}</td><td style={S.td}><Badge status={l.status} /></td></tr>)}</tbody>
+        </table>
+      </div>
+    );
+    else mainContent = <div style={S.card}><div style={S.cardTitle}>{page}</div><div>Moduli inaendeshwa</div></div>;
+
+    return (
+      <div style={S.page}>
+        <div style={S.sidebar}>
+          <div style={S.sideTop}><div style={S.sideTitle}>YCD Finance</div><div style={S.sideSubtitle}>Cloud ERP</div></div>
+          <nav style={S.sideNav}>{NAV.map((item, i) => item.section ? <div key={i} style={S.sideSection}>{item.section}</div> : <div key={item.id} style={S.sideItem(page === item.id)} onClick={() => setPage(item.id)}><span>{item.icon}</span><span>{item.label}</span></div>)}</nav>
+          <div style={{ padding: "12px 16px", borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+            <div style={{ fontSize: 11, color: C.white }}>{user.name}</div>
+            <div style={{ fontSize: 10, color: "rgba(255,255,255,0.45)" }}>{user.role} · {user.branch}</div>
+            <button onClick={() => setUser(null)} style={{ marginTop: 8, background: "rgba(255,255,255,0.08)", border: "none", color: "rgba(255,255,255,0.5)", borderRadius: 5, padding: "4px 10px", fontSize: 10, cursor: "pointer", width: "100%" }}>Toka</button>
+          </div>
+        </div>
+        <div style={S.main}>
+          <div style={S.topbar}><div style={S.topTitle}>{page}</div><div>{new Date().toLocaleDateString("sw-TZ")}</div></div>
+          <div style={S.content}>{loading ? <div style={{ textAlign: "center", padding: 40 }}>Loading data from cloud...</div> : mainContent}</div>
+        </div>
+      </div>
+    );
+  }
+
+  ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
